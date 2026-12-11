@@ -5,7 +5,7 @@
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Model Context Protocol (MCP) server for AutoRABIT ARM Developer APIs. It provides 30 dedicated tools for CI Jobs, nCino CI Jobs, deployment reporting and release label deployment, version control branch and pull request automation, and SIEM audit logs, plus resources and guided prompts for common workflows.
+Model Context Protocol (MCP) server for AutoRABIT ARM Developer APIs. It provides 40 dedicated tools for CI Jobs, nCino CI Jobs, deployment reporting and release label deployment, version control branch and pull request automation, and SIEM audit logs, plus resources and guided prompts for common workflows.
 
 ## Requirements
 
@@ -104,8 +104,39 @@ Credentials are read from the process environment and are never accepted as tool
 | `arm_quick_deploy` | `POST /api/cijobs/v1/triggerquickdeploy/{ciJobName}/{buildNumber?}` |
 | `arm_start_rollback` | `POST /api/cijobs/v1/rollback` |
 | `arm_abort_ci_job` | `PUT /api/cijobs/v1/abort/{ciJobName}/{buildNumber?}` |
+| `arm_get_ci_job_deployment_report` | `GET /api/cijobs/v1/deploymentreport/{ciJobName}/{buildNumber}` |
+| `arm_get_ci_job_sca_report` | `GET /api/cijobs/v1/scareport/{ciJobName}/{buildNumber}` |
+| `arm_create_ci_job` | `POST /api/cijobs/v1/create` |
+| `arm_clone_ci_job` | `POST /api/cijobs/v1/clone` |
+| `arm_update_ci_job` | `PATCH /api/cijobs/v1/update` |
+| `arm_batch_update_ci_jobs` | `POST /api/cijobs/v1/batch/update` |
+| `arm_get_ci_job_batch_update_status` | `GET /api/cijobs/v1/batch/update/{requestId}` |
+| `arm_activate_ci_job` | `POST /api/cijobs/v1/activate` |
+| `arm_deactivate_ci_job` | `POST /api/cijobs/v1/deactivate` |
+| `arm_delete_ci_job` | `DELETE /api/cijobs/v1/delete/{ciJobName}` |
 
 CI read tools send path and query parameters without GET request bodies. Mutation tools do not retry automatically.
+
+#### Reports
+
+`arm_get_ci_job_deployment_report` returns a build's deployment result: the build and deployment status, the destination org, component and Apex test counts, the failed and successful components, test failures and coverage warnings. `arm_get_ci_job_sca_report` returns a build's static code analysis result: the scanner, quality gate status, dashboard URL, violation counts by priority and the violations per file. It applies only to jobs with static code analysis configured.
+
+#### Managing CI jobs
+
+- `arm_create_ci_job` creates a job of the given `jobType`: `SF`, `SFWithAC`, `VC`, `SF2SF`, `SF2SFWithAC`, `VC2SF`, `SFDXVC2SF`, `UPVC2SF`, `CUPVC2SF` or `TESTEXECONSF`. Which other fields apply depends on the type. ARM refuses a missing required field or one that does not apply, and names each one. The job is created inactive unless `active` is `true`. `triggerOn` accepts `Commit` or `Manual`; a schedule can only be set in the CI job wizard.
+- `arm_clone_ci_job` copies the job named in `projectName` to `newProjectName`. Optionally it sets the copy's `branchName`, `deployedSFOrg` and `baseLineRevision`. Send `active: false` to create the copy deactivated.
+- `arm_update_ci_job` changes only the settings sent on one job: `branchName`, `sourceFolder`, `baselineRevision`, `incrementalBuild`, `triggerOn`, `groupName`, `deployedSFOrg`, `testLevel`, `validate`, `rollbackEnabled`, `notificationEmails` and `mergeOnSuccess` (`enabled`, `fromBranch`, `toBranch`). The response lists each change (setting, old value, new value), the job's settings after the change, and any warnings. Send only `projectName` to read the job's current settings.
+  - It needs an org admin token (Super Admin or Standard Admin).
+  - One invalid value means nothing is saved (`ARM-CI-API-021`).
+  - A job with a build running or queued is refused (`ARM-CI-API-031`, `ARM-CI-API-032`).
+  - A deactivated job stays deactivated.
+- `arm_batch_update_ci_jobs` applies the same `changes` (the settings of `arm_update_ci_job`) to up to 10 jobs in `projectNames`. It returns a `requestId` at once. Poll `arm_get_ci_job_batch_update_status` for the batch status (`IN_PROGRESS`, `COMPLETED` or `INTERRUPTED`), the counts, and each job's result (`UPDATED`, `NO_CHANGE` or `FAILED` with a code and reason).
+  - Each job is checked and saved on its own: a failed job does not stop the others, and jobs already updated are not rolled back.
+  - A busy job fails at once and is not retried.
+  - Results are kept for 1 day.
+- `arm_activate_ci_job` and `arm_deactivate_ci_job` take the job's `projectName`. `arm_delete_ci_job` deletes the job named in the path. All three are refused while a build of the job is running or queued.
+
+The tools check argument names and types before calling ARM: an unknown or misspelt field is refused rather than dropped, so a typo never sends a partial change. ARM still checks every value. These endpoints are newer than the rest of CI Jobs v1. An ARM instance that does not have them yet answers 404.
 
 ### nCino CI Jobs v1
 

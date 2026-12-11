@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-11
+
+### Added
+
+- Ten CI Jobs v1 tools for the ARM CI job management APIs:
+  - `arm_create_ci_job` (`POST /api/cijobs/v1/create`);
+  - `arm_clone_ci_job` (`POST /api/cijobs/v1/clone`);
+  - `arm_update_ci_job` (`PATCH /api/cijobs/v1/update`);
+  - `arm_batch_update_ci_jobs` (`POST /api/cijobs/v1/batch/update`) and `arm_get_ci_job_batch_update_status` (`GET /api/cijobs/v1/batch/update/{requestId}`);
+  - `arm_activate_ci_job`, `arm_deactivate_ci_job` and `arm_delete_ci_job`;
+  - `arm_get_ci_job_deployment_report` and `arm_get_ci_job_sca_report`.
+- The create, update and batch update tools refuse unknown or misspelt fields before calling ARM, so a typo is never dropped from a change.
+
 ## [0.7.0] - 2026-11-17
 
 ### Added
