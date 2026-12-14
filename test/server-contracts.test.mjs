@@ -123,7 +123,7 @@ test("all dedicated tools expose and execute the published API contracts", async
 
   try {
     const tools = await client.listTools();
-    assert.equal(tools.tools.length, 31);
+    assert.equal(tools.tools.length, 41);
     assert(tools.tools.every((tool) => tool.annotations));
     assert(tools.tools.every((tool) => tool.outputSchema?.type === "object"));
 
@@ -524,7 +524,7 @@ test("generic API access is hidden and blocked by default", async () => {
 
   try {
     const tools = await client.listTools();
-    assert.equal(tools.tools.length, 30);
+    assert.equal(tools.tools.length, 40);
     assert(!tools.tools.some((tool) => tool.name === "arm_call_api"));
     await assert.rejects(
       client.callTool({
@@ -534,6 +534,176 @@ test("generic API access is hidden and blocked by default", async () => {
       /arm_call_api is disabled/,
     );
     assert.equal(requests.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("CI job management tools send the published API contracts", async () => {
+  const harness = await startHarness();
+  const { client, requests } = harness;
+
+  try {
+    const tools = await client.listTools();
+    const byName = new Map(tools.tools.map((tool) => [tool.name, tool]));
+    for (const [name, readOnly] of [
+      ["arm_clone_ci_job", false],
+      ["arm_create_ci_job", false],
+      ["arm_update_ci_job", false],
+      ["arm_batch_update_ci_jobs", false],
+      ["arm_get_ci_job_batch_update_status", true],
+      ["arm_activate_ci_job", false],
+      ["arm_deactivate_ci_job", false],
+      ["arm_delete_ci_job", false],
+      ["arm_get_ci_job_deployment_report", true],
+      ["arm_get_ci_job_sca_report", true],
+    ]) {
+      assert(byName.has(name), name);
+      assert.equal(byName.get(name).annotations.readOnlyHint, readOnly, name);
+    }
+    assert.equal(byName.get("arm_delete_ci_job").annotations.destructiveHint, true);
+
+    const cijobResource = await client.readResource({ uri: "arm://docs/cijobs-v1" });
+    assert.match(cijobResource.contents[0].text, /\/api\/cijobs\/v1\/batch\/update\/\{requestId\}/);
+    assert.match(cijobResource.contents[0].text, /"PATCH"/);
+
+    const calls = [
+      [
+        "arm_clone_ci_job",
+        {
+          projectName: "Source Job",
+          newProjectName: "Copy-Job",
+          branchName: "release",
+          baseLineRevision: "abc1234",
+          active: false,
+        },
+      ],
+      [
+        "arm_create_ci_job",
+        {
+          jobName: "New-Job",
+          jobType: "VC2SF",
+          repositoryName: "repo",
+          branchName: "main",
+          deployedSFOrg: "UAT",
+          testLevel: "RunLocalTests",
+          notificationEmails: ["dev@example.com"],
+          publishWait: 10,
+          active: true,
+        },
+      ],
+      [
+        "arm_update_ci_job",
+        {
+          projectName: "CI Job",
+          testLevel: "NoTestRun",
+          validate: true,
+          notificationEmails: [],
+          mergeOnSuccess: { enabled: true, fromBranch: "dev", toBranch: "main" },
+        },
+      ],
+      [
+        "arm_batch_update_ci_jobs",
+        { projectNames: ["Job A", "Job B"], changes: { groupName: "Release", rollbackEnabled: false } },
+      ],
+      ["arm_get_ci_job_batch_update_status", { requestId: "req 1" }],
+      ["arm_activate_ci_job", { projectName: "CI Job" }],
+      ["arm_deactivate_ci_job", { projectName: "CI Job" }],
+      ["arm_delete_ci_job", { ciJobName: "CI Job" }],
+      ["arm_get_ci_job_deployment_report", { ciJobName: "CI Job", buildNumber: 7 }],
+      ["arm_get_ci_job_sca_report", { ciJobName: "CI Job", buildNumber: 7 }],
+    ];
+    for (const [name, args] of calls) {
+      const result = await client.callTool({ name, arguments: args });
+      assert.equal(result.isError, undefined, name);
+      assert.equal(result.structuredContent.status, 200, name);
+    }
+
+    assert.deepEqual(
+      requests.map(({ method, path }) => ({ method, path })),
+      [
+        { method: "POST", path: "/api/cijobs/v1/clone" },
+        { method: "POST", path: "/api/cijobs/v1/create" },
+        { method: "PATCH", path: "/api/cijobs/v1/update" },
+        { method: "POST", path: "/api/cijobs/v1/batch/update" },
+        { method: "GET", path: "/api/cijobs/v1/batch/update/req%201" },
+        { method: "POST", path: "/api/cijobs/v1/activate" },
+        { method: "POST", path: "/api/cijobs/v1/deactivate" },
+        { method: "DELETE", path: "/api/cijobs/v1/delete/CI%20Job" },
+        { method: "GET", path: "/api/cijobs/v1/deploymentreport/CI%20Job/7" },
+        { method: "GET", path: "/api/cijobs/v1/scareport/CI%20Job/7" },
+      ],
+    );
+    assert(requests.every((request) => request.token === "arm-test-token"));
+    assert.deepEqual(requests[0].body, {
+      projectName: "Source Job",
+      newProjectName: "Copy-Job",
+      branchName: "release",
+      baseLineRevision: "abc1234",
+      active: false,
+    });
+    assert.deepEqual(requests[1].body, {
+      jobName: "New-Job",
+      jobType: "VC2SF",
+      repositoryName: "repo",
+      branchName: "main",
+      deployedSFOrg: "UAT",
+      testLevel: "RunLocalTests",
+      active: true,
+      publishWait: 10,
+      notificationEmails: ["dev@example.com"],
+    });
+    assert.deepEqual(requests[2].body, {
+      projectName: "CI Job",
+      testLevel: "NoTestRun",
+      validate: true,
+      notificationEmails: [],
+      mergeOnSuccess: { enabled: true, fromBranch: "dev", toBranch: "main" },
+    });
+    assert.deepEqual(requests[3].body, {
+      projectNames: ["Job A", "Job B"],
+      changes: { groupName: "Release", rollbackEnabled: false },
+    });
+    assert.deepEqual(requests[5].body, { projectName: "CI Job" });
+    assert.deepEqual(requests[6].body, { projectName: "CI Job" });
+    assert(requests.filter((request) => request.method === "GET" || request.method === "DELETE").every((request) => !request.body));
+
+    const requestCount = requests.length;
+    const rejected = [
+      ["arm_update_ci_job", { projectName: "CI Job", testLevl: "NoTestRun" }, /unknown fields: testLevl/],
+      ["arm_update_ci_job", { projectName: "CI Job", mergeOnSuccess: { fromBranch: "dev" } }, /mergeOnSuccess.enabled must be a boolean/],
+      ["arm_update_ci_job", { projectName: "CI Job", notificationEmails: "dev@example.com" }, /notificationEmails must be a list of strings/],
+      ["arm_batch_update_ci_jobs", { projectNames: [], changes: { groupName: "Release" } }, /at least one CI job name/],
+      [
+        "arm_batch_update_ci_jobs",
+        {
+          projectNames: Array.from({ length: 11 }, (_, index) => `Job ${index}`),
+          changes: { groupName: "Release" },
+        },
+        /lists 11 CI jobs; a batch can update at most 10/,
+      ],
+      ["arm_batch_update_ci_jobs", { projectNames: ["Job A"], changes: {} }, /at least one setting/],
+      ["arm_batch_update_ci_jobs", { projectNames: ["Job A"], changes: { groupNam: "Release" } }, /changes contains unknown fields: groupNam/],
+      ["arm_create_ci_job", { jobName: "New-Job", jobType: "Jenkins" }, /jobType must be one of/],
+      ["arm_create_ci_job", { jobName: "New-Job", jobType: "VC", branch: "main" }, /unknown fields: branch/],
+      ["arm_create_ci_job", { jobName: "New-Job", jobType: "CUPVC2SF", publishWait: 1.5 }, /publishWait must be a whole number/],
+      ["arm_clone_ci_job", { projectName: "Source Job" }, /newProjectName must be a non-empty string/],
+      ["arm_get_ci_job_sca_report", { ciJobName: "CI Job", buildNumber: 0 }, /buildNumber must be a positive integer/],
+    ];
+    for (const [name, args, message] of rejected) {
+      await assert.rejects(client.callTool({ name, arguments: args }), message, name);
+    }
+    assert.equal(requests.length, requestCount);
+
+    const sameJobTwice = await client.callTool({
+      name: "arm_batch_update_ci_jobs",
+      arguments: {
+        projectNames: [...Array.from({ length: 10 }, (_, index) => `Job ${index}`), "JOB 0"],
+        changes: { groupName: "Release" },
+      },
+    });
+    assert.equal(sameJobTwice.isError, undefined);
+    assert.equal(requests.length, requestCount + 1);
   } finally {
     await harness.close();
   }

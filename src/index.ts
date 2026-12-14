@@ -606,6 +606,337 @@ function getDeploymentHeaders(args: Record<string, unknown>): JsonObject | undef
   return asJsonObject(args.headers, "headers");
 }
 
+const CI_JOB_BATCH_MAX_JOBS = 10;
+
+const CI_JOB_SETTING_STRING_FIELDS = [
+  "branchName",
+  "sourceFolder",
+  "baselineRevision",
+  "triggerOn",
+  "groupName",
+  "deployedSFOrg",
+  "testLevel",
+] as const;
+
+const CI_JOB_SETTING_BOOLEAN_FIELDS = ["incrementalBuild", "validate", "rollbackEnabled"] as const;
+
+const CI_JOB_SETTING_FIELDS: readonly string[] = [
+  ...CI_JOB_SETTING_STRING_FIELDS,
+  ...CI_JOB_SETTING_BOOLEAN_FIELDS,
+  "notificationEmails",
+  "mergeOnSuccess",
+];
+
+const CI_JOB_CREATE_STRING_FIELDS = [
+  "jobName",
+  "jobType",
+  "description",
+  "groupName",
+  "sourceOrg",
+  "packageType",
+  "packageName",
+  "sourceNamespace",
+  "startDate",
+  "repositoryName",
+  "branchName",
+  "baselineRevision",
+  "sourceFolder",
+  "deployedSFOrg",
+  "testLevel",
+  "apexTests",
+  "triggerOn",
+  "installationKey",
+  "securityType",
+  "upgradeType",
+  "apexCompile",
+  "incrementNum",
+  "targetOrg",
+  "testType",
+  "testPath",
+  "executePath",
+  "mavenGoals",
+  "seleniumExecution",
+] as const;
+
+const CI_JOB_CREATE_BOOLEAN_FIELDS = [
+  "active",
+  "incrementalBuild",
+  "validate",
+  "rollbackEnabled",
+  "installOnlyLatestVersion",
+  "createScratchOrg",
+] as const;
+
+const CI_JOB_CREATE_FIELDS: readonly string[] = [
+  ...CI_JOB_CREATE_STRING_FIELDS,
+  ...CI_JOB_CREATE_BOOLEAN_FIELDS,
+  "publishWait",
+  "notificationEmails",
+  "browsers",
+  "mergeOnSuccess",
+];
+
+const CI_JOB_CREATE_TYPES = [
+  "SF",
+  "SFWithAC",
+  "VC",
+  "SF2SF",
+  "SF2SFWithAC",
+  "VC2SF",
+  "SFDXVC2SF",
+  "UPVC2SF",
+  "CUPVC2SF",
+  "TESTEXECONSF",
+];
+
+const MERGE_ON_SUCCESS_SCHEMA = {
+  type: "object",
+  description:
+    "Merge on success. enabled is required. On update, enabled true with fromBranch and toBranch changes the job's single existing merge process and enabled false removes it; a merge process is never created. On create, only enabled false is accepted.",
+  properties: {
+    enabled: { type: "boolean", description: "Whether the job merges after a successful build" },
+    fromBranch: { type: "string", description: "Branch to merge from, registered in ARM for the job's repository" },
+    toBranch: { type: "string", description: "Branch to merge into, registered in ARM for the job's repository" },
+  },
+  required: ["enabled"],
+  additionalProperties: false,
+} as const;
+
+const NOTIFICATION_EMAILS_SCHEMA = {
+  type: "array",
+  items: { type: "string" },
+  description: "Email addresses to notify. The list replaces the job's current recipients.",
+} as const;
+
+const CI_JOB_SETTING_PROPERTIES = {
+  branchName: {
+    type: "string",
+    description:
+      "Branch registered in ARM for the job's repository. Changing it clears the baseline revision unless baselineRevision is also sent.",
+  },
+  sourceFolder: {
+    type: "string",
+    description: "Package directory registered for the job's branch (Salesforce DX jobs only)",
+  },
+  baselineRevision: {
+    type: "string",
+    description: "Short commit SHA of at most 10 characters to build from",
+  },
+  incrementalBuild: { type: "boolean", description: "Whether the job builds incrementally" },
+  triggerOn: {
+    type: "string",
+    enum: ["Commit", "Schedule", "Manual"],
+    description:
+      "Commit, Schedule (only when a schedule is already saved in the CI job wizard) or Manual (removes a saved schedule)",
+  },
+  groupName: { type: "string", description: "CI job group name" },
+  deployedSFOrg: { type: "string", description: "Destination Salesforce org registered in ARM" },
+  testLevel: {
+    type: "string",
+    enum: ["NoTestRun", "RunLocalTests", "RunSpecifiedTests"],
+    description: "Apex test level. RunSpecifiedTests is accepted only when the job already has test classes saved.",
+  },
+  validate: { type: "boolean", description: "Validate-only deploy" },
+  rollbackEnabled: { type: "boolean", description: "Take a backup so the deploy can be rolled back" },
+  notificationEmails: NOTIFICATION_EMAILS_SCHEMA,
+  mergeOnSuccess: MERGE_ON_SUCCESS_SCHEMA,
+} as const;
+
+const CI_JOB_CREATE_PROPERTIES = {
+  jobName: { type: "string", description: "Name of the new CI job (A-Z a-z 0-9 . - only)" },
+  jobType: {
+    type: "string",
+    enum: CI_JOB_CREATE_TYPES,
+    description:
+      "SF, SFWithAC, VC, SF2SF, SF2SFWithAC, VC2SF, SFDXVC2SF, UPVC2SF (install unlocked package), CUPVC2SF (create unlocked package version) or TESTEXECONSF (test automation)",
+  },
+  description: { type: "string", description: "Optional job description" },
+  groupName: { type: "string", description: "Optional CI job group name" },
+  active: { type: "boolean", description: "Optional. The job is created inactive unless this is true." },
+  sourceOrg: { type: "string", description: "Source Salesforce org (SF, SFWithAC, SF2SF, SF2SFWithAC)" },
+  packageType: {
+    type: "string",
+    enum: ["fullbackup", "unmanaged", "managed"],
+    description: "Package type to build from a Salesforce org",
+  },
+  packageName: {
+    type: "string",
+    description: "Org package to build from (SF types), or the unlocked package to create a version of (CUPVC2SF)",
+  },
+  sourceNamespace: { type: "string", description: "Namespace of a managed package" },
+  startDate: { type: "string", description: "Start date in the format yyyy-MM-dd" },
+  repositoryName: { type: "string", description: "ARM repository name for version control job types" },
+  branchName: { type: "string", description: "Branch registered in ARM for the repository" },
+  baselineRevision: { type: "string", description: "Short commit SHA to build from" },
+  sourceFolder: { type: "string", description: "Package directory on the branch" },
+  incrementalBuild: { type: "boolean", description: "Whether the job builds incrementally" },
+  deployedSFOrg: { type: "string", description: "Destination Salesforce org registered in ARM (deploy job types)" },
+  testLevel: {
+    type: "string",
+    enum: ["UseSalesforceDefaults", "NoTestRun", "RunSpecifiedTests", "RunLocalTests", "RunAllTestsInOrg"],
+    description: "Apex test level for deploy job types",
+  },
+  apexTests: { type: "string", description: "Apex test classes, required with RunSpecifiedTests" },
+  validate: { type: "boolean", description: "Validate-only deploy" },
+  notificationEmails: {
+    type: "array",
+    items: { type: "string" },
+    description: "Email addresses to notify",
+  },
+  triggerOn: {
+    type: "string",
+    enum: ["Commit", "Manual"],
+    description: "Commit or Manual. A schedule can only be set in the CI job wizard.",
+  },
+  rollbackEnabled: { type: "boolean", description: "Take a backup so the deploy can be rolled back" },
+  installationKey: { type: "string", description: "Package installation key (UPVC2SF, CUPVC2SF)" },
+  securityType: { type: "string", enum: ["AllUsers", "AdminsOnly"], description: "Package install security type" },
+  upgradeType: {
+    type: "string",
+    enum: ["Mixed", "DeprecateOnly", "Delete"],
+    description: "Package upgrade type",
+  },
+  apexCompile: { type: "string", enum: ["all", "OnlyApexPackage"], description: "Apex compile option" },
+  publishWait: { type: "integer", minimum: 0, description: "Minutes to wait for the package version to be published" },
+  installOnlyLatestVersion: { type: "boolean", description: "Install only the latest package version" },
+  incrementNum: {
+    type: "string",
+    enum: ["major", "minor", "patch", "build"],
+    description: "Version part to increment (CUPVC2SF)",
+  },
+  createScratchOrg: {
+    type: "boolean",
+    description: "Not supported by the API yet: install into a registered org with deployedSFOrg",
+  },
+  targetOrg: { type: "string", description: "Org to run the tests against (TESTEXECONSF)" },
+  testType: {
+    type: "string",
+    enum: ["Provar", "SeleniumMaven", "SeleniumNonMaven"],
+    description: "Test automation type (TESTEXECONSF)",
+  },
+  testPath: { type: "string", description: "Root path of the test cases in the repository (TESTEXECONSF)" },
+  executePath: { type: "string", description: "Path of the tests to run (TESTEXECONSF)" },
+  mavenGoals: { type: "string", description: "Maven goals, required with SeleniumMaven" },
+  seleniumExecution: { type: "string", enum: ["java", "side"], description: "Execution type, required with SeleniumNonMaven" },
+  browsers: {
+    type: "array",
+    items: { type: "string", enum: ["chrome", "firefox"] },
+    description: "Browsers to run Selenium tests in",
+  },
+  mergeOnSuccess: MERGE_ON_SUCCESS_SCHEMA,
+} as const;
+
+function rejectUnknownFields(
+  source: Record<string, unknown>,
+  allowed: readonly string[],
+  fieldName: string,
+): void {
+  const unknown = Object.keys(source).filter((key) => !allowed.includes(key));
+  if (unknown.length > 0) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `${fieldName} contains unknown fields: ${unknown.join(", ")}. Allowed fields: ${allowed.join(", ")}`,
+    );
+  }
+}
+
+function getStringListArg(value: unknown, fieldName: string): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) {
+    throw new McpError(ErrorCode.InvalidParams, `${fieldName} must be a list of strings`);
+  }
+  return value.map((item) => {
+    if (typeof item !== "string" || item.trim().length === 0) {
+      throw new McpError(ErrorCode.InvalidParams, `${fieldName} must contain non-empty strings`);
+    }
+    return item.trim();
+  });
+}
+
+function getMergeOnSuccessArg(value: unknown, fieldName: string): JsonObject | undefined {
+  const source = asJsonObject(value, fieldName);
+  if (source === undefined) return undefined;
+  rejectUnknownFields(source, ["enabled", "fromBranch", "toBranch"], fieldName);
+  const mergeOnSuccess: JsonObject = {
+    enabled: getBooleanArg(source.enabled, `${fieldName}.enabled`),
+  };
+  for (const field of ["fromBranch", "toBranch"]) {
+    const branch = getStringArg(source[field], `${fieldName}.${field}`, false);
+    if (branch !== undefined) mergeOnSuccess[field] = branch;
+  }
+  return mergeOnSuccess;
+}
+
+function getCIJobSettings(source: Record<string, unknown>, prefix = ""): JsonObject {
+  const settings: JsonObject = {};
+  for (const field of CI_JOB_SETTING_STRING_FIELDS) {
+    const value = getStringArg(source[field], `${prefix}${field}`, false);
+    if (value !== undefined) settings[field] = value;
+  }
+  for (const field of CI_JOB_SETTING_BOOLEAN_FIELDS) {
+    const value = getBooleanArg(source[field], `${prefix}${field}`, false);
+    if (value !== undefined) settings[field] = value;
+  }
+  const emails = getStringListArg(source.notificationEmails, `${prefix}notificationEmails`);
+  if (emails !== undefined) settings.notificationEmails = emails;
+  const mergeOnSuccess = getMergeOnSuccessArg(source.mergeOnSuccess, `${prefix}mergeOnSuccess`);
+  if (mergeOnSuccess !== undefined) settings.mergeOnSuccess = mergeOnSuccess;
+  return settings;
+}
+
+function getCIJobCreateBody(args: Record<string, unknown>): JsonObject {
+  rejectUnknownFields(args, [...CI_JOB_CREATE_FIELDS, "headers"], "arguments");
+  const body: JsonObject = {
+    jobName: getStringArg(args.jobName, "jobName"),
+    jobType: getStringArg(args.jobType, "jobType"),
+  };
+  if (!CI_JOB_CREATE_TYPES.includes(body.jobType as string)) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `jobType must be one of ${CI_JOB_CREATE_TYPES.join(", ")}`,
+    );
+  }
+  for (const field of CI_JOB_CREATE_STRING_FIELDS) {
+    if (field === "jobName" || field === "jobType") continue;
+    const value = getStringArg(args[field], field, false);
+    if (value !== undefined) body[field] = value;
+  }
+  for (const field of CI_JOB_CREATE_BOOLEAN_FIELDS) {
+    const value = getBooleanArg(args[field], field, false);
+    if (value !== undefined) body[field] = value;
+  }
+  const publishWait = getNumberArg(args.publishWait, "publishWait", false);
+  if (publishWait !== undefined) {
+    if (!Number.isInteger(publishWait) || publishWait < 0) {
+      throw new McpError(ErrorCode.InvalidParams, "publishWait must be a whole number of minutes");
+    }
+    body.publishWait = publishWait;
+  }
+  for (const field of ["notificationEmails", "browsers"]) {
+    const values = getStringListArg(args[field], field);
+    if (values !== undefined) body[field] = values;
+  }
+  const mergeOnSuccess = getMergeOnSuccessArg(args.mergeOnSuccess, "mergeOnSuccess");
+  if (mergeOnSuccess !== undefined) body.mergeOnSuccess = mergeOnSuccess;
+  return body;
+}
+
+function getBatchProjectNames(value: unknown): string[] {
+  const names = getStringListArg(value, "projectNames");
+  if (names === undefined || names.length === 0) {
+    throw new McpError(ErrorCode.InvalidParams, "projectNames must list at least one CI job name");
+  }
+  // ARM updates a name sent twice (in any letter case) once, so the limit counts distinct names, as ARM does.
+  const distinct = new Set(names.map((name) => name.toLowerCase())).size;
+  if (distinct > CI_JOB_BATCH_MAX_JOBS) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `projectNames lists ${distinct} CI jobs; a batch can update at most ${CI_JOB_BATCH_MAX_JOBS}`,
+    );
+  }
+  return names;
+}
+
 function formatToolResult(result: unknown): {
   content: Array<{ type: "text"; text: string }>;
   structuredContent: JsonObject;
@@ -671,6 +1002,36 @@ const TOOL_ANNOTATIONS: Record<
     idempotentHint: true,
     openWorldHint: true,
   },
+  arm_clone_ci_job: MUTATING_TOOL,
+  arm_create_ci_job: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: true,
+  },
+  arm_update_ci_job: {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  arm_batch_update_ci_jobs: MUTATING_TOOL,
+  arm_get_ci_job_batch_update_status: READ_ONLY_TOOL,
+  arm_activate_ci_job: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  arm_deactivate_ci_job: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: true,
+  },
+  arm_delete_ci_job: MUTATING_TOOL,
+  arm_get_ci_job_deployment_report: READ_ONLY_TOOL,
+  arm_get_ci_job_sca_report: READ_ONLY_TOOL,
   arm_ncino_list_ci_jobs: READ_ONLY_TOOL,
   arm_ncino_list_job_history: READ_ONLY_TOOL,
   arm_ncino_trigger_build: MUTATING_TOOL,
@@ -709,7 +1070,7 @@ const TOOL_OUTPUT_SCHEMA = {
 const server = new Server(
   {
     name: "arm-mcp-server",
-    version: "0.7.0",
+    version: "0.8.0",
   },
   {
     capabilities: {
@@ -1001,6 +1362,253 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
           },
           required: ["projectName", "baseLineRevision"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_clone_ci_job",
+        description:
+          "POST /api/cijobs/v1/clone. Creates a new CI job as a copy of an existing one. Optionally sets the new job's branch, destination org and baseline revision, and whether it is active. Mutation: not retried automatically.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            projectName: {
+              type: "string",
+              description: "Case-sensitive name of the CI job to copy",
+            },
+            newProjectName: {
+              type: "string",
+              description: "Name of the new CI job (A-Z a-z 0-9 . - only)",
+            },
+            branchName: {
+              type: "string",
+              description: "Optional branch for the new job, registered in ARM for the source job's repository",
+            },
+            deployedSFOrg: {
+              type: "string",
+              description: "Optional destination Salesforce org for the new job, registered in ARM",
+            },
+            baseLineRevision: {
+              type: "string",
+              description: "Optional short commit SHA for the new job's baseline revision",
+            },
+            active: {
+              type: "boolean",
+              description: "Optional. false creates the new job deactivated.",
+            },
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["projectName", "newProjectName"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_create_ci_job",
+        description:
+          "POST /api/cijobs/v1/create. Creates a CI job of the given jobType. The fields that apply depend on the type; ARM refuses a field that does not apply or a missing required one and names each. The job is created inactive unless active is true. Errors use codes ARM-CI-API-0xx. Mutation: not retried automatically.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            ...CI_JOB_CREATE_PROPERTIES,
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["jobName", "jobType"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_update_ci_job",
+        description:
+          "PATCH /api/cijobs/v1/update. Changes only the settings sent on one CI job and returns each change (setting, old value, new value), the job's settings after the change, and any warnings. Send only projectName to read the job's current settings. Needs an org admin token. One invalid value means nothing is saved (ARM-CI-API-021). A job with a build running or queued is refused (ARM-CI-API-031, ARM-CI-API-032). A deactivated job stays deactivated. Mutation: not retried automatically.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            projectName: {
+              type: "string",
+              description: "Case-sensitive CI job project name",
+            },
+            ...CI_JOB_SETTING_PROPERTIES,
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["projectName"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_batch_update_ci_jobs",
+        description:
+          "POST /api/cijobs/v1/batch/update. Applies the same setting changes to up to 10 CI jobs in the background and returns a requestId at once (202). Poll arm_get_ci_job_batch_update_status for each job's result. Each job is checked and saved on its own: one job failing does not stop the others, and jobs already updated are not rolled back. A job with a build running or queued fails at once and is not retried. Needs an org admin token. Mutation: not retried automatically.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            projectNames: {
+              type: "array",
+              items: { type: "string" },
+              minItems: 1,
+              maxItems: CI_JOB_BATCH_MAX_JOBS,
+              description: "Names of the CI jobs to update, at most 10. A name sent twice is updated once.",
+            },
+            changes: {
+              type: "object",
+              description: "Settings to change on every job, the same settings as arm_update_ci_job. At least one is required.",
+              properties: CI_JOB_SETTING_PROPERTIES,
+              additionalProperties: false,
+            },
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["projectNames", "changes"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_get_ci_job_batch_update_status",
+        description:
+          "GET /api/cijobs/v1/batch/update/{requestId}. Returns the status of a batch update (IN_PROGRESS, COMPLETED or INTERRUPTED), the counts (total, updated, unchanged, failed, pending, warned) and each job's result: status (PENDING, UPDATED, NO_CHANGE or FAILED), changes, warnings, and for a failed job its code and reason. Results are kept for 1 day.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            requestId: {
+              type: "string",
+              description: "requestId returned by arm_batch_update_ci_jobs",
+            },
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["requestId"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_activate_ci_job",
+        description:
+          "POST /api/cijobs/v1/activate. Activates a CI job so it runs on its triggers again. A job that is already active is reported as such. Refused while a build of the job is running or queued.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            projectName: {
+              type: "string",
+              description: "Case-sensitive CI job project name",
+            },
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["projectName"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_deactivate_ci_job",
+        description:
+          "POST /api/cijobs/v1/deactivate. Deactivates a CI job so it no longer runs on commits or its schedule. Safe to repeat: it finishes the clean-up of an earlier deactivation that stopped part-way. Refused while a build of the job is running or queued.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            projectName: {
+              type: "string",
+              description: "Case-sensitive CI job project name",
+            },
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["projectName"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_delete_ci_job",
+        description:
+          "DELETE /api/cijobs/v1/delete/{ciJobName}. Deletes a CI job. Refused while a build of the job is running or queued. Destructive: not retried automatically.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            ciJobName: {
+              type: "string",
+              description: "Case-sensitive CI job name",
+            },
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["ciJobName"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_get_ci_job_deployment_report",
+        description:
+          "GET /api/cijobs/v1/deploymentreport/{ciJobName}/{buildNumber}. Returns the deployment report of a CI job build: build and deployment status, destination org, component and Apex test counts, failed and successful components, test failures and coverage warnings.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            ciJobName: {
+              type: "string",
+              description: "Case-sensitive CI job name",
+            },
+            buildNumber: {
+              type: "integer",
+              minimum: 1,
+              description: "Build number",
+            },
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["ciJobName", "buildNumber"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "arm_get_ci_job_sca_report",
+        description:
+          "GET /api/cijobs/v1/scareport/{ciJobName}/{buildNumber}. Returns the static code analysis report of a CI job build, for jobs with static code analysis configured: scanner, quality gate status, dashboard URL, violation counts by priority, and the violations per file.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            ciJobName: {
+              type: "string",
+              description: "Case-sensitive CI job name",
+            },
+            buildNumber: {
+              type: "integer",
+              minimum: 1,
+              description: "Build number",
+            },
+            headers: {
+              type: "object",
+              description: "Optional extra headers",
+              additionalProperties: true,
+            },
+          },
+          required: ["ciJobName", "buildNumber"],
           additionalProperties: false,
         },
       },
@@ -1953,6 +2561,133 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     return formatToolResult(result);
   }
 
+  if (toolName === "arm_clone_ci_job") {
+    const body: JsonObject = {
+      projectName: getStringArg(args.projectName, "projectName"),
+      newProjectName: getStringArg(args.newProjectName, "newProjectName"),
+    };
+    for (const field of ["branchName", "deployedSFOrg", "baseLineRevision"]) {
+      const value = getStringArg(args[field], field, false);
+      if (value !== undefined) body[field] = value;
+    }
+    const active = getBooleanArg(args.active, "active", false);
+    if (active !== undefined) body.active = active;
+
+    const result = await armRequest({
+      config,
+      path: "/api/cijobs/v1/clone",
+      method: "POST",
+      body,
+      extraHeaders: asJsonObject(args.headers, "headers"),
+    });
+
+    return formatToolResult(result);
+  }
+
+  if (toolName === "arm_create_ci_job") {
+    const result = await armRequest({
+      config,
+      path: "/api/cijobs/v1/create",
+      method: "POST",
+      body: getCIJobCreateBody(args),
+      extraHeaders: asJsonObject(args.headers, "headers"),
+    });
+
+    return formatToolResult(result);
+  }
+
+  if (toolName === "arm_update_ci_job") {
+    rejectUnknownFields(args, ["projectName", ...CI_JOB_SETTING_FIELDS, "headers"], "arguments");
+    const result = await armRequest({
+      config,
+      path: "/api/cijobs/v1/update",
+      method: "PATCH",
+      body: {
+        projectName: getStringArg(args.projectName, "projectName"),
+        ...getCIJobSettings(args),
+      },
+      extraHeaders: asJsonObject(args.headers, "headers"),
+    });
+
+    return formatToolResult(result);
+  }
+
+  if (toolName === "arm_batch_update_ci_jobs") {
+    const projectNames = getBatchProjectNames(args.projectNames);
+    const changesArg = asJsonObject(args.changes, "changes");
+    if (changesArg === undefined) {
+      throw new McpError(ErrorCode.InvalidParams, "changes must be a JSON object");
+    }
+    rejectUnknownFields(changesArg, CI_JOB_SETTING_FIELDS, "changes");
+    const changes = getCIJobSettings(changesArg, "changes.");
+    if (Object.keys(changes).length === 0) {
+      throw new McpError(ErrorCode.InvalidParams, "changes must contain at least one setting");
+    }
+
+    const result = await armRequest({
+      config,
+      path: "/api/cijobs/v1/batch/update",
+      method: "POST",
+      body: { projectNames, changes },
+      extraHeaders: asJsonObject(args.headers, "headers"),
+    });
+
+    return formatToolResult(result);
+  }
+
+  if (toolName === "arm_get_ci_job_batch_update_status") {
+    const requestId = encodeURIComponent(getStringArg(args.requestId, "requestId")!);
+
+    const result = await armRequest({
+      config,
+      path: `/api/cijobs/v1/batch/update/${requestId}`,
+      method: "GET",
+      extraHeaders: asJsonObject(args.headers, "headers"),
+    });
+
+    return formatToolResult(result);
+  }
+
+  if (toolName === "arm_activate_ci_job" || toolName === "arm_deactivate_ci_job") {
+    const result = await armRequest({
+      config,
+      path: toolName === "arm_activate_ci_job" ? "/api/cijobs/v1/activate" : "/api/cijobs/v1/deactivate",
+      method: "POST",
+      body: { projectName: getStringArg(args.projectName, "projectName") },
+      extraHeaders: asJsonObject(args.headers, "headers"),
+    });
+
+    return formatToolResult(result);
+  }
+
+  if (toolName === "arm_delete_ci_job") {
+    const ciJobName = encodeURIComponent(getStringArg(args.ciJobName, "ciJobName")!);
+
+    const result = await armRequest({
+      config,
+      path: `/api/cijobs/v1/delete/${ciJobName}`,
+      method: "DELETE",
+      extraHeaders: asJsonObject(args.headers, "headers"),
+    });
+
+    return formatToolResult(result);
+  }
+
+  if (toolName === "arm_get_ci_job_deployment_report" || toolName === "arm_get_ci_job_sca_report") {
+    const ciJobName = encodeURIComponent(getStringArg(args.ciJobName, "ciJobName")!);
+    const buildNumber = getPositiveIntegerArg(args.buildNumber, "buildNumber")!;
+    const report = toolName === "arm_get_ci_job_deployment_report" ? "deploymentreport" : "scareport";
+
+    const result = await armRequest({
+      config,
+      path: `/api/cijobs/v1/${report}/${ciJobName}/${buildNumber}`,
+      method: "GET",
+      extraHeaders: asJsonObject(args.headers, "headers"),
+    });
+
+    return formatToolResult(result);
+  }
+
   if (toolName === "arm_create_branch_pr_from_manifest") {
     const body: JsonObject = {
       packageManifest: getStringArg(args.packageManifest, "packageManifest"),
@@ -2467,6 +3202,62 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
                 method: "POST",
                 path: "/api/cijobs/v1/update/baselinerevision",
                 body: ["projectName", "baseLineRevision"],
+              },
+              {
+                tool: "arm_clone_ci_job",
+                method: "POST",
+                path: "/api/cijobs/v1/clone",
+                body: ["projectName", "newProjectName", "branchName?", "deployedSFOrg?", "baseLineRevision?", "active?"],
+              },
+              {
+                tool: "arm_create_ci_job",
+                method: "POST",
+                path: "/api/cijobs/v1/create",
+                body: ["jobName", "jobType", "...fields for the job type"],
+              },
+              {
+                tool: "arm_update_ci_job",
+                method: "PATCH",
+                path: "/api/cijobs/v1/update",
+                body: ["projectName", ...CI_JOB_SETTING_FIELDS.map((field) => `${field}?`)],
+              },
+              {
+                tool: "arm_batch_update_ci_jobs",
+                method: "POST",
+                path: "/api/cijobs/v1/batch/update",
+                body: ["projectNames", "changes"],
+              },
+              {
+                tool: "arm_get_ci_job_batch_update_status",
+                method: "GET",
+                path: "/api/cijobs/v1/batch/update/{requestId}",
+              },
+              {
+                tool: "arm_activate_ci_job",
+                method: "POST",
+                path: "/api/cijobs/v1/activate",
+                body: ["projectName"],
+              },
+              {
+                tool: "arm_deactivate_ci_job",
+                method: "POST",
+                path: "/api/cijobs/v1/deactivate",
+                body: ["projectName"],
+              },
+              {
+                tool: "arm_delete_ci_job",
+                method: "DELETE",
+                path: "/api/cijobs/v1/delete/{ciJobName}",
+              },
+              {
+                tool: "arm_get_ci_job_deployment_report",
+                method: "GET",
+                path: "/api/cijobs/v1/deploymentreport/{ciJobName}/{buildNumber}",
+              },
+              {
+                tool: "arm_get_ci_job_sca_report",
+                method: "GET",
+                path: "/api/cijobs/v1/scareport/{ciJobName}/{buildNumber}",
               },
               {
                 tool: "arm_quick_deploy",
